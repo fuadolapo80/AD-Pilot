@@ -1,0 +1,6 @@
+{
+  "name": "AdPilot AI",
+  "description": "AI-powered Meta Ads and Google Ads campaign generation and publishing platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

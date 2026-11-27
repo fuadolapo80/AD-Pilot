@@ -1,0 +1,215 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'name', 'plan', 'createdAt'])
+        && data.keys().hasOnly(['uid', 'email', 'name', 'plan', 'createdAt'])
+        && isValidId(data.uid)
+        && data.uid == request.auth.uid
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && data.plan in ['starter', 'pro', 'agency']
+        && data.createdAt is timestamp;
+    }
+
+    function isValidClient(data) {
+      return data.keys().hasAll(['userId', 'businessName', 'website', 'industry', 'country', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'businessName', 'website', 'industry', 'country', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.businessName is string && data.businessName.size() >= 1 && data.businessName.size() <= 140
+        && data.website is string && data.website.size() >= 4 && data.website.size() <= 500
+        && data.industry is string && data.industry.size() >= 1 && data.industry.size() <= 100
+        && data.country is string && data.country.size() >= 1 && data.country.size() <= 100
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCampaign(data) {
+      return data.keys().hasAll(['userId', 'clientId', 'clientName', 'website', 'objective', 'budget', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'clientId', 'clientName', 'website', 'objective', 'budget', 'status', 'metaCampaignId', 'googleCampaignId', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidId(data.clientId)
+        && data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 140
+        && data.website is string && data.website.size() >= 4 && data.website.size() <= 500
+        && data.objective in ['Leads', 'Sales', 'Website Traffic']
+        && (data.budget is int || data.budget is float) && data.budget >= 100 && data.budget <= 10000000
+        && data.status in ['draft', 'ready', 'published_meta', 'published_google', 'published_all']
+        && (!('metaCampaignId' in data) || (data.metaCampaignId is string && data.metaCampaignId.size() <= 128))
+        && (!('googleCampaignId' in data) || (data.googleCampaignId is string && data.googleCampaignId.size() <= 128))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidGeneratedAsset(data) {
+      return data.keys().hasAll(['userId', 'campaignId', 'assetType', 'content', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'campaignId', 'assetType', 'content', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && isValidId(data.campaignId)
+        && data.assetType in ['business_analysis', 'personas_strategy', 'ad_copy', 'creative_concepts']
+        && data.content is map
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdAccount(data) {
+      return data.keys().hasAll(['userId', 'accountId', 'accountName', 'currency', 'encryptedToken', 'connectedAt'])
+        && data.keys().hasOnly(['userId', 'accountId', 'accountName', 'currency', 'encryptedToken', 'connectedAt'])
+        && isValidId(data.userId)
+        && data.userId == request.auth.uid
+        && data.accountId is string && data.accountId.size() >= 1 && data.accountId.size() <= 128
+        && data.accountName is string && data.accountName.size() >= 1 && data.accountName.size() <= 160
+        && data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 16
+        && data.encryptedToken is string && data.encryptedToken.size() >= 1 && data.encryptedToken.size() <= 4096
+        && data.connectedAt is timestamp;
+    }
+
+    // Connection check document (read-only non-PII probe)
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Users collection
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isOwner(userId);
+      allow list: if false;
+      allow create: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().createdAt == request.time
+        && incoming().plan == 'starter';
+      allow update: if isValidId(userId)
+        && isOwner(userId)
+        && isValidUser(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().diff(existing()).affectedKeys().hasOnly(['name']);
+      allow delete: if false;
+    }
+
+    // Clients collection
+    match /clients/{clientId} {
+      allow get: if isValidId(clientId) && isOwner(existing().userId);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(clientId)
+        && isSignedIn()
+        && isValidClient(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(clientId)
+        && isOwner(existing().userId)
+        && isValidClient(incoming())
+        && incoming().userId == existing().userId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['businessName', 'website', 'industry', 'country', 'updatedAt']);
+      allow delete: if isValidId(clientId) && isOwner(existing().userId);
+    }
+
+    // Campaigns collection
+    match /campaigns/{campaignId} {
+      allow get: if isValidId(campaignId) && isOwner(existing().userId);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(campaignId)
+        && isSignedIn()
+        && isValidCampaign(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/clients/$(incoming().clientId))
+        && get(/databases/$(database)/documents/clients/$(incoming().clientId)).data.userId == request.auth.uid;
+      allow update: if isValidId(campaignId)
+        && isOwner(existing().userId)
+        && isValidCampaign(incoming())
+        && incoming().userId == existing().userId
+        && incoming().clientId == existing().clientId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['objective', 'budget', 'status', 'metaCampaignId', 'googleCampaignId', 'updatedAt']);
+      allow delete: if isValidId(campaignId) && isOwner(existing().userId);
+    }
+
+    // Generated Assets collection
+    match /generated_assets/{assetId} {
+      allow get: if isValidId(assetId) && isOwner(existing().userId);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(assetId)
+        && isSignedIn()
+        && isValidGeneratedAsset(incoming())
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/campaigns/$(incoming().campaignId))
+        && get(/databases/$(database)/documents/campaigns/$(incoming().campaignId)).data.userId == request.auth.uid;
+      allow update: if isValidId(assetId)
+        && isOwner(existing().userId)
+        && isValidGeneratedAsset(incoming())
+        && incoming().userId == existing().userId
+        && incoming().campaignId == existing().campaignId
+        && incoming().assetType == existing().assetType
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'updatedAt']);
+      allow delete: if isValidId(assetId) && isOwner(existing().userId);
+    }
+
+    // Meta Accounts collection
+    match /meta_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isOwner(existing().userId);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(accountId)
+        && isSignedIn()
+        && isValidAdAccount(incoming())
+        && incoming().connectedAt == request.time;
+      allow update: if isValidId(accountId)
+        && isOwner(existing().userId)
+        && isValidAdAccount(incoming())
+        && incoming().userId == existing().userId
+        && incoming().accountId == existing().accountId
+        && incoming().connectedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['accountName', 'currency', 'encryptedToken', 'connectedAt']);
+      allow delete: if isValidId(accountId) && isOwner(existing().userId);
+    }
+
+    // Google Accounts collection
+    match /google_accounts/{accountId} {
+      allow get: if isValidId(accountId) && isOwner(existing().userId);
+      allow list: if isSignedIn() && existing().userId == request.auth.uid;
+      allow create: if isValidId(accountId)
+        && isSignedIn()
+        && isValidAdAccount(incoming())
+        && incoming().connectedAt == request.time;
+      allow update: if isValidId(accountId)
+        && isOwner(existing().userId)
+        && isValidAdAccount(incoming())
+        && incoming().userId == existing().userId
+        && incoming().accountId == existing().accountId
+        && incoming().connectedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['accountName', 'currency', 'encryptedToken', 'connectedAt']);
+      allow delete: if isValidId(accountId) && isOwner(existing().userId);
+    }
+  }
+}

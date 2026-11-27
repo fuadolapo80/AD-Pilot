@@ -1,0 +1,118 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "Authenticated workspace user profile.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "plan": { "type": "string", "enum": ["starter", "pro", "agency"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "name", "plan", "createdAt"]
+    },
+    "Client": {
+      "title": "Client",
+      "description": "Agency or brand client account managed in AdPilot AI.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "website": { "type": "string", "minLength": 4, "maxLength": 500 },
+        "industry": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "country": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "businessName", "website", "industry", "country", "createdAt", "updatedAt"]
+    },
+    "Campaign": {
+      "title": "Campaign",
+      "description": "Ad campaign targeting Meta Ads and Google Ads for a client.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "clientName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "website": { "type": "string", "minLength": 4, "maxLength": 500 },
+        "objective": { "type": "string", "enum": ["Leads", "Sales", "Website Traffic"] },
+        "budget": { "type": "number" },
+        "status": { "type": "string", "enum": ["draft", "ready", "published_meta", "published_google", "published_all"] },
+        "metaCampaignId": { "type": "string", "maxLength": 128 },
+        "googleCampaignId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "clientId", "clientName", "website", "objective", "budget", "status", "createdAt", "updatedAt"]
+    },
+    "GeneratedAsset": {
+      "title": "GeneratedAsset",
+      "description": "Structured AI-generated campaign asset bundle for a campaign.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "campaignId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "assetType": { "type": "string", "enum": ["business_analysis", "personas_strategy", "ad_copy", "creative_concepts"] },
+        "content": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "campaignId", "assetType", "content", "updatedAt"]
+    },
+    "MetaAccount": {
+      "title": "MetaAccount",
+      "description": "Connected Meta Ads account metadata and server-encrypted OAuth reference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "encryptedToken": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "connectedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountId", "accountName", "currency", "encryptedToken", "connectedAt"]
+    },
+    "GoogleAccount": {
+      "title": "GoogleAccount",
+      "description": "Connected Google Ads account metadata and server-encrypted OAuth reference.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "accountName": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
+        "encryptedToken": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "connectedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "accountId", "accountName", "currency", "encryptedToken", "connectedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/User" },
+      "description": "User workspace profile keyed by Firebase Auth UID."
+    },
+    "/clients/{clientId}": {
+      "schema": { "$ref": "#/entities/Client" },
+      "description": "Client businesses created by an authenticated user."
+    },
+    "/campaigns/{campaignId}": {
+      "schema": { "$ref": "#/entities/Campaign" },
+      "description": "Campaign records owned by a user and linked to a client."
+    },
+    "/generated_assets/{assetId}": {
+      "schema": { "$ref": "#/entities/GeneratedAsset" },
+      "description": "Structured AI-generated assets linked to a campaign."
+    },
+    "/meta_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/MetaAccount" },
+      "description": "Connected Meta Ads accounts belonging to a user."
+    },
+    "/google_accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/GoogleAccount" },
+      "description": "Connected Google Ads accounts belonging to a user."
+    }
+  }
+}
