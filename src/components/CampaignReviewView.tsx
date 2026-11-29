@@ -1,8 +1,33 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeft, Check, Copy, Download, Loader2, Save, Send, Trash2 } from 'lucide-react';
+import React, { useEffect, useMemo, useState } from 'react';
+import {
+  ArrowLeft,
+  Check,
+  Copy,
+  Download,
+  ImagePlus,
+  Loader2,
+  MapPin,
+  RefreshCw,
+  Save,
+  Search,
+  Send,
+  Trash2,
+  X,
+} from 'lucide-react';
 import { toast } from 'sonner';
+import {
+  getCurrencyMinDailyBudget,
+  getEuRegulatedCountries,
+  isValidCurrencyCode,
+  resolveCountriesList,
+  resolveCountry,
+  resolveCountryIso2,
+  SUPPORTED_CURRENCIES,
+  type PlanDefinition,
+} from '../../shared/plans';
 import { auth } from '../lib/firebase';
 import {
+  consumeRegenerationCredit,
   deleteCampaignRecord,
   saveGeneratedAsset,
   subscribeCampaignAssets,
@@ -13,22 +38,31 @@ import type {
   BusinessAnalysis,
   CampaignObjective,
   CampaignRecord,
+  ClientRecord,
   ConnectedAdAccount,
   CopyStyle,
   CreativeConceptsBundle,
   GeneratedAssetRecord,
   GeneratedAssetType,
   PersonasAndStrategy,
+  UsagePeriodRecord,
+  UserProfile,
 } from '../types/adpilot';
+import { CountryMultiSelect } from './CountrySelector';
 import { Button, Input, Select, Surface, Textarea } from './ui';
 
 interface CampaignReviewViewProps {
   userId: string;
+  userProfile: UserProfile | null;
+  planLimits: PlanDefinition;
+  usagePeriod: UsagePeriodRecord | null;
   campaign: CampaignRecord;
+  clientRecord?: ClientRecord;
   metaAccounts: ConnectedAdAccount[];
   googleAccounts: ConnectedAdAccount[];
   onBack: () => void;
   onNavigateAdAccounts: () => void;
+  onNavigateBilling: () => void;
 }
 
 type ReviewTab =
@@ -48,13 +82,25 @@ const COPY_STYLES: Array<'All' | CopyStyle> = [
   'Curiosity',
 ];
 
+interface PublishStepLog {
+  step: string;
+  status: 'ok' | 'failed';
+  resourceId?: string;
+  detail?: string;
+}
+
 export function CampaignReviewView({
   userId,
+  userProfile,
+  planLimits,
+  usagePeriod,
   campaign,
+  clientRecord,
   metaAccounts,
   googleAccounts,
   onBack,
   onNavigateAdAccounts,
+  onNavigateBilling,
 }: CampaignReviewViewProps) {
   const [activeTab, setActiveTab] = useState<ReviewTab>('analysis');
   const [assets, setAssets] = useState<Record<GeneratedAssetType, GeneratedAssetRecord | undefined>>({
@@ -73,21 +119,94 @@ export function CampaignReviewView({
   // Campaign settings edit state
   const [objective, setObjective] = useState<CampaignObjective>(campaign.objective);
   const [budget, setBudget] = useState<string>(String(campaign.budget));
+  const [campaignCurrency, setCampaignCurrency] = useState<string>(campaign.currency || '');
   const [saving, setSaving] = useState(false);
+  const [regeneratingSection, setRegeneratingSection] = useState<string | null>(null);
   const [styleFilter, setStyleFilter] = useState<'All' | CopyStyle>('All');
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
-  // Publish state
+  const initialCountries = useMemo(() => {
+    if (campaign.targetCountries && campaign.targetCountries.length > 0) {
+      return campaign.targetCountries;
+    }
+    const clientIso = resolveCountryIso2(clientRecord?.country);
+    return clientIso ? [clientIso] : [];
+  }, [campaign.targetCountries, clientRecord?.country]);
+
+  // Meta v27.0 Publish state
   const [selectedMetaId, setSelectedMetaId] = useState(metaAccounts[0]?.id || '');
-  const [selectedGoogleId, setSelectedGoogleId] = useState(googleAccounts[0]?.id || '');
   const [metaMode, setMetaMode] = useState<'PAUSED' | 'ACTIVE'>('PAUSED');
+  const [metaPageId, setMetaPageId] = useState('');
+  const [metaIgActorId, setMetaIgActorId] = useState('');
+  const [metaTargetCountries, setMetaTargetCountries] = useState<string[]>(initialCountries);
+  const [metaDsaBeneficiary, setMetaDsaBeneficiary] = useState('');
+  const [metaDsaPayor, setMetaDsaPayor] = useState('');
+  const [metaImageHash, setMetaImageHash] = useState('');
+  const [metaVideoId, setMetaVideoId] = useState('');
+  const [metaUploadedImage, setMetaUploadedImage] = useState<{
+    filename: string;
+    mimeType: 'image/png' | 'image/jpeg' | 'image/webp';
+    base64Data: string;
+  } | null>(null);
+  const [metaStepLogs, setMetaStepLogs] = useState<PublishStepLog[]>([]);
+
+  // Google Ads v26.2 Publish state
+  const [selectedGoogleId, setSelectedGoogleId] = useState(googleAccounts[0]?.id || '');
   const [googleMode, setGoogleMode] = useState<'PAUSED' | 'ENABLED'>('PAUSED');
+  const [googleCampaignType, setGoogleCampaignType] = useState<
+    'SEARCH' | 'PERFORMANCE_MAX' | 'DISPLAY' | 'VIDEO'
+  >('SEARCH');
+  const [googleTargetCountries, setGoogleTargetCountries] = useState<string[]>(initialCountries);
+  const [googleExcludedCountries, setGoogleExcludedCountries] = useState<string[]>([]);
+  const [googlePositiveGeoTargetType, setGooglePositiveGeoTargetType] = useState<
+    'PRESENCE' | 'PRESENCE_OR_INTEREST'
+  >('PRESENCE');
+  const [googleGeoQuery, setGoogleGeoQuery] = useState('');
+  const [googleGeoSearching, setGoogleGeoSearching] = useState(false);
+  const [googleGeoError, setGoogleGeoError] = useState<string | null>(null);
+  const [googleGeoSuggestions, setGoogleGeoSuggestions] = useState<
+    Array<{
+      resourceName: string;
+      id: string;
+      name: string;
+      canonicalName: string;
+      countryCode: string;
+      targetType: string;
+    }>
+  >([]);
+  const [googleGeoTargets, setGoogleGeoTargets] = useState<
+    Array<{ resourceName: string; name: string; countryCode?: string; targetType?: string }>
+  >([]);
+  const [googleExcludedGeoTargets, setGoogleExcludedGeoTargets] = useState<
+    Array<{ resourceName: string; name: string; countryCode?: string; targetType?: string }>
+  >([]);
+  const [googleNegativesInput, setGoogleNegativesInput] = useState('');
+  const [googleStepLogs, setGoogleStepLogs] = useState<PublishStepLog[]>([]);
+
   const [publishingPlatform, setPublishingPlatform] = useState<'meta' | 'google' | null>(null);
+
+  const selectedMetaAccount = metaAccounts.find((a) => a.id === selectedMetaId);
+  const selectedGoogleAccount = googleAccounts.find((a) => a.id === selectedGoogleId);
+  const metaEuCountries = useMemo(
+    () => getEuRegulatedCountries(metaTargetCountries),
+    [metaTargetCountries]
+  );
+
+  const regenLimit = usagePeriod?.regenerationLimit ?? planLimits.regenerationsPerMonth;
+  const regenUsed = usagePeriod?.regenerationsUsed ?? 0;
 
   useEffect(() => {
     setObjective(campaign.objective);
     setBudget(String(campaign.budget));
+    setCampaignCurrency(campaign.currency || '');
   }, [campaign]);
+
+  useEffect(() => {
+    if (initialCountries.length > 0) {
+      setMetaTargetCountries((prev) => (prev.length > 0 ? prev : initialCountries));
+      setGoogleTargetCountries((prev) => (prev.length > 0 ? prev : initialCountries));
+    }
+  }, [initialCountries]);
 
   useEffect(() => {
     if (!selectedMetaId && metaAccounts[0]?.id) setSelectedMetaId(metaAccounts[0].id);
@@ -95,10 +214,24 @@ export function CampaignReviewView({
   }, [metaAccounts, googleAccounts, selectedMetaId, selectedGoogleId]);
 
   useEffect(() => {
+    if (selectedMetaAccount?.pages?.length && !metaPageId) {
+      setMetaPageId(selectedMetaAccount.pages[0].pageId);
+      setMetaIgActorId(selectedMetaAccount.pages[0].instagramActorId || '');
+    }
+  }, [selectedMetaAccount, metaPageId]);
+
+  useEffect(() => {
     return subscribeCampaignAssets(userId, campaign.id, (next) => {
       setAssets(next);
       if (next.business_analysis) setAnalysisDraft(next.business_analysis.content as BusinessAnalysis);
-      if (next.personas_strategy) setStrategyDraft(next.personas_strategy.content as PersonasAndStrategy);
+      if (next.personas_strategy) {
+        const strat = next.personas_strategy.content as PersonasAndStrategy;
+        setStrategyDraft(strat);
+        const firstNegs = strat.googleStructure.adGroups[0]?.negativeKeywords || [];
+        if (firstNegs.length > 0) {
+          setGoogleNegativesInput((prev) => prev || firstNegs.join(', '));
+        }
+      }
       if (next.ad_copy) setCopyDraft(next.ad_copy.content as AdCopyBundle);
       if (next.creative_concepts) setCreativesDraft(next.creative_concepts.content as CreativeConceptsBundle);
     });
@@ -106,13 +239,23 @@ export function CampaignReviewView({
 
   const handleSaveSettings = async () => {
     const parsedBudget = Number(budget);
-    if (!Number.isFinite(parsedBudget) || parsedBudget < 100) {
-      toast.error('Budget must be at least $100.');
+    if (!Number.isFinite(parsedBudget) || parsedBudget < 1) {
+      toast.error('Monthly budget must be at least 1.');
+      return;
+    }
+    if (campaignCurrency && !isValidCurrencyCode(campaignCurrency)) {
+      toast.error('Select a valid 3-letter currency code.');
       return;
     }
     setSaving(true);
     try {
-      await updateCampaignRecord(campaign.id, { objective, budget: parsedBudget });
+      await updateCampaignRecord(campaign.id, {
+        objective,
+        budget: parsedBudget,
+        ...(isValidCurrencyCode(campaignCurrency)
+          ? { currency: campaignCurrency.trim().toUpperCase() }
+          : {}),
+      });
       toast.success('Campaign settings saved.');
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Failed to save campaign settings.');
@@ -141,6 +284,146 @@ export function CampaignReviewView({
     }
   };
 
+  const handleRegenerate = async (target: 'strategy' | 'copy_and_creatives') => {
+    if (!analysisDraft) {
+      toast.error('Business analysis is required before regenerating.');
+      return;
+    }
+    if (regenUsed >= regenLimit) {
+      toast.error(`Monthly regeneration limit reached (${regenUsed}/${regenLimit}).`);
+      onNavigateBilling();
+      return;
+    }
+
+    const effectiveCurrency =
+      (isValidCurrencyCode(campaignCurrency) && campaignCurrency.trim().toUpperCase()) ||
+      (isValidCurrencyCode(selectedMetaAccount?.currency) && selectedMetaAccount!.currency.toUpperCase()) ||
+      (isValidCurrencyCode(selectedGoogleAccount?.currency) && selectedGoogleAccount!.currency.toUpperCase()) ||
+      '';
+
+    if (target === 'strategy' && !effectiveCurrency) {
+      toast.error('Select a campaign budget currency in Campaign Settings before regenerating strategy.');
+      return;
+    }
+
+    const resolvedCountryObj = resolveCountry(clientRecord?.country) || resolveCountry(analysisDraft.location);
+    const effectiveCountryName =
+      resolvedCountryObj?.name || clientRecord?.country || analysisDraft.location;
+    if (target === 'strategy' && !effectiveCountryName) {
+      toast.error('A valid operating or target country is required to regenerate strategy.');
+      return;
+    }
+
+    setRegeneratingSection(target);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) throw new Error('Authentication expired.');
+
+      await consumeRegenerationCredit({
+        userId,
+        plan: userProfile?.plan || 'starter',
+        campaignId: campaign.id,
+        section: target === 'strategy' ? 'Strategy & Personas' : 'Ad Copy & Creatives',
+      });
+
+      if (target === 'strategy') {
+        const res = await fetch('/api/ai/generate-strategy', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            businessAnalysis: analysisDraft,
+            website: campaign.website,
+            clientName: campaign.clientName,
+            objective,
+            budget: Number(budget) || campaign.budget,
+            currency: effectiveCurrency,
+            country: effectiveCountryName,
+            targetCountries: metaTargetCountries.length > 0 ? metaTargetCountries : undefined,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.strategy) {
+          throw new Error(json.error || 'Strategy regeneration failed.');
+        }
+        await saveGeneratedAsset({
+          userId,
+          campaignId: campaign.id,
+          assetType: 'personas_strategy',
+          content: json.strategy as PersonasAndStrategy,
+        });
+        setStrategyDraft(json.strategy as PersonasAndStrategy);
+        toast.success('Regenerated personas, funnel strategy, and ad structures (1 regeneration credit used).');
+      } else {
+        if (!strategyDraft) throw new Error('Strategy asset is missing.');
+        const res = await fetch('/api/ai/generate-copy', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${idToken}`,
+          },
+          body: JSON.stringify({
+            businessAnalysis: analysisDraft,
+            strategy: strategyDraft,
+            clientName: campaign.clientName,
+            objective,
+          }),
+        });
+        const json = await res.json();
+        if (!res.ok || !json.adCopy || !json.creativeConcepts) {
+          throw new Error(json.error || 'Copy regeneration failed.');
+        }
+        await Promise.all([
+          saveGeneratedAsset({
+            userId,
+            campaignId: campaign.id,
+            assetType: 'ad_copy',
+            content: json.adCopy as AdCopyBundle,
+          }),
+          saveGeneratedAsset({
+            userId,
+            campaignId: campaign.id,
+            assetType: 'creative_concepts',
+            content: json.creativeConcepts as CreativeConceptsBundle,
+          }),
+        ]);
+        setCopyDraft(json.adCopy as AdCopyBundle);
+        setCreativesDraft(json.creativeConcepts as CreativeConceptsBundle);
+        toast.success('Regenerated ad copy library and creative briefs (1 regeneration credit used).');
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : 'Regeneration failed.');
+    } finally {
+      setRegeneratingSection(null);
+    }
+  };
+
+  const handleMetaImageFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+      toast.error('Please upload a PNG, JPEG, or WebP image for Meta Ads.');
+      return;
+    }
+    if (file.size > 4_500_000) {
+      toast.error('Image file must be under 4.5 MB.');
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setMetaUploadedImage({
+          filename: file.name.slice(0, 120),
+          mimeType: file.type as 'image/png' | 'image/jpeg' | 'image/webp',
+          base64Data: reader.result,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
   const copyText = async (id: string, text: string) => {
     await navigator.clipboard.writeText(text);
     setCopiedId(id);
@@ -148,10 +431,63 @@ export function CampaignReviewView({
     setTimeout(() => setCopiedId(null), 1500);
   };
 
+  const handleSearchGoogleGeo = async () => {
+    const account = selectedGoogleAccount;
+    if (!account) {
+      toast.error('Connect and select a Google Ads account first.');
+      return;
+    }
+    if (googleGeoQuery.trim().length < 2) {
+      setGoogleGeoError('Enter at least 2 characters to search regions or cities.');
+      return;
+    }
+
+    setGoogleGeoSearching(true);
+    setGoogleGeoError(null);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) throw new Error('Authentication expired.');
+      const res = await fetch('/api/geo/google/suggest', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+        body: JSON.stringify({
+          customerId: account.accountId,
+          ...(account.loginCustomerId ? { loginCustomerId: account.loginCustomerId } : {}),
+          query: googleGeoQuery.trim(),
+          ...(googleTargetCountries.length === 1 ? { countryCode: googleTargetCountries[0] } : {}),
+        }),
+      });
+      const json = await res.json();
+      if (!res.ok) {
+        throw new Error(json.error || 'Google GeoTargetConstantService lookup failed.');
+      }
+      setGoogleGeoSuggestions(json.suggestions || []);
+      if (!json.suggestions?.length) {
+        setGoogleGeoError(`No enabled Google Ads locations matched "${googleGeoQuery.trim()}".`);
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Location lookup failed.';
+      setGoogleGeoError(msg);
+      toast.error(msg);
+    } finally {
+      setGoogleGeoSearching(false);
+    }
+  };
+
   const handlePublishMeta = async () => {
-    const account = metaAccounts.find((a) => a.id === selectedMetaId);
+    const account = selectedMetaAccount;
     if (!account) {
       toast.error('Connect and select a Meta Ad Account first.');
+      setActiveTab('publish');
+      return;
+    }
+    if (!isValidCurrencyCode(account.currency)) {
+      toast.error(
+        `Selected Meta Ad Account "${account.accountName}" does not report a valid currency (${account.currency}). Reconnect Meta Ads to refresh account metadata.`
+      );
       setActiveTab('publish');
       return;
     }
@@ -159,11 +495,45 @@ export function CampaignReviewView({
       toast.error('Campaign assets are still loading.');
       return;
     }
+    if (!metaPageId.trim()) {
+      toast.error('Enter or select a Facebook Page ID before publishing to Meta.');
+      setActiveTab('publish');
+      return;
+    }
+    if (!metaUploadedImage && !metaImageHash.trim() && !metaVideoId.trim()) {
+      toast.error('Upload an ad image or provide a Meta image_hash / video_id before publishing.');
+      setActiveTab('publish');
+      return;
+    }
+
+    const { validCodes: countries, invalidEntries } = resolveCountriesList(metaTargetCountries);
+    if (invalidEntries.length > 0) {
+      toast.error(`Invalid Meta target countries: ${invalidEntries.join(', ')}`);
+      setActiveTab('publish');
+      return;
+    }
+    if (countries.length === 0) {
+      toast.error('Select at least one target country (e.g., Nigeria, Ghana, United Kingdom) before publishing to Meta.');
+      setActiveTab('publish');
+      return;
+    }
+
+    const euCountries = getEuRegulatedCountries(countries);
+    if (euCountries.length > 0 && (!metaDsaBeneficiary.trim() || !metaDsaPayor.trim())) {
+      toast.error(
+        `Meta Ads targeting EU/EEA countries (${euCountries.join(', ')}) requires Digital Services Act Beneficiary and Payor disclosures.`
+      );
+      setActiveTab('publish');
+      return;
+    }
+
     setPublishingPlatform('meta');
+    setMetaStepLogs([]);
     try {
       const idToken = await auth.currentUser?.getIdToken();
       const firstAdSet = strategyDraft.metaStructure.adSets[0];
-      const dailyBudgetUsd = Math.max(10, Math.round((Number(budget) || campaign.budget) / 30));
+      const minDaily = getCurrencyMinDailyBudget(account.currency);
+      const dailyBudget = Math.max(minDaily, Math.round((Number(budget) || campaign.budget) / 30));
 
       const res = await fetch('/api/publish/meta', {
         method: 'POST',
@@ -173,21 +543,42 @@ export function CampaignReviewView({
         },
         body: JSON.stringify({
           adAccountId: account.accountId,
-          encryptedToken: account.encryptedToken,
+          currency: account.currency.trim().toUpperCase(),
+          pageId: metaPageId.trim(),
+          ...(metaIgActorId.trim() ? { instagramActorId: metaIgActorId.trim() } : {}),
+          targetingCountries: countries,
+          ...(euCountries.length > 0
+            ? {
+                dsaBeneficiary: metaDsaBeneficiary.trim(),
+                dsaPayor: metaDsaPayor.trim(),
+              }
+            : {}),
           campaignName: strategyDraft.metaStructure.campaignName,
           objective,
-          dailyBudgetUsd,
+          dailyBudget,
           publishMode: metaMode,
           website: campaign.website,
           adSetName: firstAdSet?.name || `${campaign.clientName} Core Ad Set`,
+          adName: firstAdSet?.ads[0]?.name || `${campaign.clientName} Ad 01`,
           headline: copyDraft.metaHeadlines[0]?.text || campaign.clientName,
           primaryText: copyDraft.metaPrimaryTexts[0]?.text || analysisDraft?.businessSummary || '',
           description: copyDraft.metaDescriptions[0]?.text || '',
           cta: copyDraft.ctaVariations[0]?.text || 'Learn More',
+          ...(metaImageHash.trim() ? { imageHash: metaImageHash.trim() } : {}),
+          ...(metaVideoId.trim() ? { videoId: metaVideoId.trim() } : {}),
+          ...(metaUploadedImage && !metaImageHash.trim() && !metaVideoId.trim()
+            ? { uploadedMedia: metaUploadedImage }
+            : {}),
         }),
       });
       const json = await res.json();
+      if (Array.isArray(json.stepLogs)) setMetaStepLogs(json.stepLogs);
       if (!res.ok) {
+        if (json.code === 'TOKEN_RECONNECT_REQUIRED') {
+          toast.error(json.error);
+          setActiveTab('publish');
+          return;
+        }
         throw new Error(json.error || 'Meta Ads publishing failed.');
       }
 
@@ -197,9 +588,14 @@ export function CampaignReviewView({
           : 'published_meta';
       await updateCampaignRecord(campaign.id, {
         status: nextStatus,
+        targetCountries: countries,
         metaCampaignId: json.campaignId,
+        metaAdSetId: json.adSetId,
+        metaCreativeId: json.creativeId,
+        metaAdId: json.adId,
+        lastPublishSummary: `Meta v27.0 (${metaMode}, ${countries.join('/')}): Campaign ${json.campaignId}, AdSet ${json.adSetId}, Ad ${json.adId}`,
       });
-      toast.success(`Published to Meta Ads (${metaMode}): ${json.campaignId}`);
+      toast.success(`Published complete Meta Ad (${metaMode}): ${json.adId}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Meta publishing failed.');
     } finally {
@@ -208,9 +604,16 @@ export function CampaignReviewView({
   };
 
   const handlePublishGoogle = async () => {
-    const account = googleAccounts.find((a) => a.id === selectedGoogleId);
+    const account = selectedGoogleAccount;
     if (!account) {
       toast.error('Connect and select a Google Ads Account first.');
+      setActiveTab('publish');
+      return;
+    }
+    if (!isValidCurrencyCode(account.currency)) {
+      toast.error(
+        `Selected Google Ads Account "${account.accountName}" does not report a valid currency (${account.currency}). Reconnect Google Ads to refresh customer currency.`
+      );
       setActiveTab('publish');
       return;
     }
@@ -218,11 +621,47 @@ export function CampaignReviewView({
       toast.error('Campaign assets are still loading.');
       return;
     }
+    if (googleCampaignType !== 'SEARCH') {
+      toast.error(
+        `Google Ads ${googleCampaignType} publishing is not implemented. Switch campaign type to SEARCH.`
+      );
+      setActiveTab('publish');
+      return;
+    }
+
+    const { validCodes: includedCountries, invalidEntries: invalidInc } =
+      resolveCountriesList(googleTargetCountries);
+    if (invalidInc.length > 0) {
+      toast.error(`Invalid Google Ads target countries: ${invalidInc.join(', ')}`);
+      setActiveTab('publish');
+      return;
+    }
+    const { validCodes: excludedCountries, invalidEntries: invalidExc } =
+      resolveCountriesList(googleExcludedCountries);
+    if (invalidExc.length > 0) {
+      toast.error(`Invalid Google Ads excluded countries: ${invalidExc.join(', ')}`);
+      setActiveTab('publish');
+      return;
+    }
+    if (includedCountries.length === 0 && googleGeoTargets.length === 0) {
+      toast.error(
+        'Select at least one target country or specific Google Ads location before publishing.'
+      );
+      setActiveTab('publish');
+      return;
+    }
+
     setPublishingPlatform('google');
+    setGoogleStepLogs([]);
     try {
       const idToken = await auth.currentUser?.getIdToken();
       const firstGroup = strategyDraft.googleStructure.adGroups[0];
-      const dailyBudgetUsd = Math.max(10, Math.round((Number(budget) || campaign.budget) / 30));
+      const minDaily = getCurrencyMinDailyBudget(account.currency);
+      const dailyBudget = Math.max(minDaily, Math.round((Number(budget) || campaign.budget) / 30));
+      const negatives = googleNegativesInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
 
       const res = await fetch('/api/publish/google', {
         method: 'POST',
@@ -232,9 +671,16 @@ export function CampaignReviewView({
         },
         body: JSON.stringify({
           customerId: account.accountId,
-          encryptedToken: account.encryptedToken,
+          ...(account.loginCustomerId ? { loginCustomerId: account.loginCustomerId } : {}),
+          campaignType: googleCampaignType,
+          currency: account.currency.trim().toUpperCase(),
+          targetingCountries: includedCountries,
+          excludedCountries,
+          geoTargets: googleGeoTargets,
+          excludedGeoTargets: googleExcludedGeoTargets,
+          positiveGeoTargetType: googlePositiveGeoTargetType,
           campaignName: strategyDraft.googleStructure.campaignName,
-          dailyBudgetUsd,
+          dailyBudget,
           publishMode: googleMode,
           website: campaign.website,
           adGroupName: firstGroup?.name || `${campaign.clientName} Core Search`,
@@ -245,12 +691,19 @@ export function CampaignReviewView({
                 kw.matchType === 'EXACT' || kw.matchType === 'BROAD' ? kw.matchType : 'PHRASE',
             })
           ),
+          negativeKeywords: negatives,
           headlines: copyDraft.googleHeadlines.slice(0, 10).map((h) => h.text.slice(0, 30)),
           descriptions: copyDraft.googleDescriptions.slice(0, 4).map((d) => d.text.slice(0, 90)),
         }),
       });
       const json = await res.json();
+      if (Array.isArray(json.stepLogs)) setGoogleStepLogs(json.stepLogs);
       if (!res.ok) {
+        if (json.code === 'TOKEN_RECONNECT_REQUIRED') {
+          toast.error(json.error);
+          setActiveTab('publish');
+          return;
+        }
         throw new Error(json.error || 'Google Ads publishing failed.');
       }
 
@@ -258,11 +711,19 @@ export function CampaignReviewView({
         campaign.status === 'published_meta' || campaign.status === 'published_all'
           ? 'published_all'
           : 'published_google';
+      const criteriaIds = Array.isArray(json.geoCriteriaIds)
+        ? (json.geoCriteriaIds as string[]).slice(0, 50)
+        : [];
       await updateCampaignRecord(campaign.id, {
         status: nextStatus,
+        ...(includedCountries.length > 0 ? { targetCountries: includedCountries } : {}),
+        ...(criteriaIds.length > 0 ? { googleGeoCriteriaIds: criteriaIds } : {}),
         googleCampaignId: json.campaignId,
+        googleAdGroupId: json.adGroupId,
+        googleAdId: json.adId,
+        lastPublishSummary: `Google Ads v26.2 (${googleMode}, ${includedCountries.join('/') || 'Geo'}): ${json.campaignId}, RSA ${json.adId}`,
       });
-      toast.success(`Published to Google Ads (${googleMode}): ${json.campaignId}`);
+      toast.success(`Published complete Google Search campaign (${googleMode}): ${json.campaignId}`);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : 'Google Ads publishing failed.');
     } finally {
@@ -277,7 +738,10 @@ export function CampaignReviewView({
         clientName: campaign.clientName,
         website: campaign.website,
         objective,
-        monthlyBudgetUsd: Number(budget),
+        monthlyBudget: Number(budget),
+        currency: campaignCurrency || undefined,
+        targetCountries: campaign.targetCountries || metaTargetCountries,
+        googleGeoCriteriaIds: campaign.googleGeoCriteriaIds,
         status: campaign.status,
       },
       businessAnalysis: analysisDraft,
@@ -337,12 +801,17 @@ export function CampaignReviewView({
             </h1>
             <span className="text-xs text-zinc-500 dark:text-zinc-400">
               {campaign.website} · {campaign.objective} ·{' '}
-              <span className="font-mono tabular-nums">${campaign.budget.toLocaleString()}/mo</span>
+              <span className="font-mono tabular-nums">
+                {campaign.budget.toLocaleString()} {campaign.currency || ''}/mo
+              </span>
             </span>
           </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400 mr-1">
+            Regens: {regenUsed}/{regenLimit}
+          </span>
           <Button
             variant="outline"
             size="sm"
@@ -377,7 +846,7 @@ export function CampaignReviewView({
 
       {/* Campaign Settings Strip */}
       <Surface className="p-4 flex flex-col md:flex-row md:items-end gap-4 justify-between">
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 flex-1 max-w-xl">
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4 flex-1 max-w-2xl">
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
               Objective
@@ -393,11 +862,29 @@ export function CampaignReviewView({
           </div>
           <div className="space-y-1">
             <label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
-              Monthly Budget (USD)
+              Planning Currency
+            </label>
+            <Select
+              value={campaignCurrency}
+              onChange={(e) => setCampaignCurrency(e.target.value)}
+            >
+              <option value="">Select currency...</option>
+              {SUPPORTED_CURRENCIES.map((c) => (
+                <option key={c.code} value={c.code}>
+                  {c.code} — {c.name}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div className="space-y-1">
+            <label className="text-xs font-medium text-zinc-600 dark:text-zinc-400">
+              Monthly Budget {campaignCurrency ? `(${campaignCurrency})` : ''}
             </label>
             <Input
               type="number"
-              min={100}
+              min={1}
+              max={100000000}
+              step="any"
               value={budget}
               onChange={(e) => setBudget(e.target.value)}
               className="font-mono tabular-nums"
@@ -564,19 +1051,34 @@ export function CampaignReviewView({
           ) : (
             <>
               <Surface className="p-6 space-y-5">
-                <div className="flex items-center justify-between gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-3">
                   <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
                     Funnel &amp; Budget Strategy
                   </h2>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    onClick={() => handleSaveAsset('personas_strategy', strategyDraft)}
-                    disabled={saving}
-                  >
-                    <Save className="h-3.5 w-3.5" />
-                    Save Strategy
-                  </Button>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleRegenerate('strategy')}
+                      disabled={regeneratingSection !== null}
+                    >
+                      {regeneratingSection === 'strategy' ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      Regenerate Strategy
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => handleSaveAsset('personas_strategy', strategyDraft)}
+                      disabled={saving}
+                    >
+                      <Save className="h-3.5 w-3.5" />
+                      Save Strategy
+                    </Button>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 divide-y md:divide-y-0 md:divide-x divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md">
@@ -727,7 +1229,6 @@ export function CampaignReviewView({
             </Surface>
           ) : (
             <>
-              {/* Meta Structure */}
               <Surface className="p-6 space-y-4">
                 <div className="flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
                   <div>
@@ -789,7 +1290,6 @@ export function CampaignReviewView({
                 </div>
               </Surface>
 
-              {/* Google Structure */}
               <Surface className="p-6 space-y-4">
                 <div className="flex items-center justify-between gap-3 border-b border-zinc-200 dark:border-zinc-800 pb-3">
                   <div>
@@ -881,15 +1381,30 @@ export function CampaignReviewView({
                     </button>
                   ))}
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleSaveAsset('ad_copy', copyDraft)}
-                  disabled={saving}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  Save Copy Edits
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleRegenerate('copy_and_creatives')}
+                    disabled={regeneratingSection !== null}
+                  >
+                    {regeneratingSection === 'copy_and_creatives' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Regenerate Copy
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleSaveAsset('ad_copy', copyDraft)}
+                    disabled={saving}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save Copy Edits
+                  </Button>
+                </div>
               </div>
 
               {(
@@ -916,7 +1431,7 @@ export function CampaignReviewView({
                     </div>
 
                     <div className="divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md">
-                      {visible.map((item, idx) => {
+                      {visible.map((item) => {
                         const realIdx = list.indexOf(item);
                         const rowId = `${key}_${realIdx}`;
                         const overLimit = maxChars > 0 && item.text.length > maxChars;
@@ -995,24 +1510,40 @@ export function CampaignReviewView({
             <div className="text-sm text-zinc-500">Loading creative concepts...</div>
           ) : (
             <>
-              <div className="flex items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
+              <div className="flex flex-wrap items-center justify-between gap-4 border-b border-zinc-200 dark:border-zinc-800 pb-4">
                 <div>
                   <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
                     Creative Production Briefs ({creativesDraft.concepts.length})
                   </h2>
                   <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                    Static, Carousel, UGC, Video, and Reels concepts ready for designers or creators.
+                    Production instructions for designers and creators. Upload finished image/video
+                    media on the Publish tab to launch live Meta Ads.
                   </p>
                 </div>
-                <Button
-                  size="sm"
-                  variant="outline"
-                  onClick={() => handleSaveAsset('creative_concepts', creativesDraft)}
-                  disabled={saving}
-                >
-                  <Save className="h-3.5 w-3.5" />
-                  Save Creatives
-                </Button>
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleRegenerate('copy_and_creatives')}
+                    disabled={regeneratingSection !== null}
+                  >
+                    {regeneratingSection === 'copy_and_creatives' ? (
+                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    ) : (
+                      <RefreshCw className="h-3.5 w-3.5" />
+                    )}
+                    Regenerate Creatives
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => handleSaveAsset('creative_concepts', creativesDraft)}
+                    disabled={saving}
+                  >
+                    <Save className="h-3.5 w-3.5" />
+                    Save Creatives
+                  </Button>
+                </div>
               </div>
 
               <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
@@ -1082,13 +1613,15 @@ export function CampaignReviewView({
       {/* TAB 6: PUBLISH & EXPORT */}
       {activeTab === 'publish' && (
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          {/* Meta Ads v27.0 Complete Publishing */}
           <Surface className="p-6 space-y-5">
             <div className="space-y-1">
               <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                Meta Ads Publishing
+                Meta Ads Publishing (API v27.0)
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Creates Campaign and Ad Set directly inside your selected Meta Ad Account.
+                Creates Campaign, Ad Set, Media Upload, Ad Creative, and Individual Ad with external
+                ID verification.
               </p>
             </div>
 
@@ -1103,37 +1636,177 @@ export function CampaignReviewView({
               </div>
             ) : (
               <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Meta Ad Account
+                    </label>
+                    <Select
+                      value={selectedMetaId}
+                      onChange={(e) => setSelectedMetaId(e.target.value)}
+                    >
+                      {metaAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.accountName} ({acc.currency})
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Initial Status
+                    </label>
+                    <Select
+                      value={metaMode}
+                      onChange={(e) => setMetaMode(e.target.value as 'PAUSED' | 'ACTIVE')}
+                    >
+                      <option value="PAUSED">Save as Draft (Paused)</option>
+                      <option value="ACTIVE">Publish Live (Active)</option>
+                    </Select>
+                  </div>
+                </div>
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Meta Ad Account
+                    Facebook Page ID (Required)
                   </label>
-                  <Select
-                    value={selectedMetaId}
-                    onChange={(e) => setSelectedMetaId(e.target.value)}
-                  >
-                    {metaAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.accountName} ({acc.accountId})
-                      </option>
-                    ))}
-                  </Select>
+                  {selectedMetaAccount?.pages?.length ? (
+                    <Select
+                      value={metaPageId}
+                      onChange={(e) => {
+                        const p = selectedMetaAccount.pages?.find(
+                          (x) => x.pageId === e.target.value
+                        );
+                        setMetaPageId(e.target.value);
+                        setMetaIgActorId(p?.instagramActorId || '');
+                      }}
+                    >
+                      {selectedMetaAccount.pages.map((p) => (
+                        <option key={p.pageId} value={p.pageId}>
+                          {p.pageName} ({p.pageId})
+                        </option>
+                      ))}
+                    </Select>
+                  ) : (
+                    <Input
+                      value={metaPageId}
+                      onChange={(e) => setMetaPageId(e.target.value)}
+                      placeholder="Facebook Page ID"
+                    />
+                  )}
                 </div>
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Initial Status
+                    Target Countries (Required — ISO 3166-1)
                   </label>
-                  <Select
-                    value={metaMode}
-                    onChange={(e) => setMetaMode(e.target.value as 'PAUSED' | 'ACTIVE')}
-                  >
-                    <option value="PAUSED">Save as Draft (Paused)</option>
-                    <option value="ACTIVE">Publish Live (Active)</option>
-                  </Select>
+                  <CountryMultiSelect
+                    selectedCodes={metaTargetCountries}
+                    onChange={setMetaTargetCountries}
+                    placeholder="Add target countries (e.g., Nigeria, Ghana, United Kingdom)..."
+                  />
                 </div>
+
+                {metaEuCountries.length > 0 && (
+                  <div className="p-3.5 rounded-md border border-amber-300 dark:border-amber-800/70 bg-amber-50/50 dark:bg-amber-950/20 space-y-3">
+                    <div className="text-xs font-medium text-amber-900 dark:text-amber-200">
+                      EU/EEA Digital Services Act (DSA) Disclosure Required ({metaEuCountries.join(', ')})
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                          Beneficiary (Who benefits from the ad)
+                        </label>
+                        <Input
+                          value={metaDsaBeneficiary}
+                          onChange={(e) => setMetaDsaBeneficiary(e.target.value)}
+                          placeholder={campaign.clientName}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-medium text-zinc-700 dark:text-zinc-300">
+                          Payor (Who pays for the ad)
+                        </label>
+                        <Input
+                          value={metaDsaPayor}
+                          onChange={(e) => setMetaDsaPayor(e.target.value)}
+                          placeholder={campaign.clientName}
+                          className="h-8 text-xs"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {selectedMetaAccount && !isValidCurrencyCode(selectedMetaAccount.currency) && (
+                  <div className="p-3 rounded-md border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                    Meta Ad Account currency is unavailable ({selectedMetaAccount.currency}). Reconnect this Meta account before publishing so budgets are not mispriced.
+                  </div>
+                )}
+
+                <div className="p-3.5 rounded-md border border-zinc-200 dark:border-zinc-800 space-y-3 bg-zinc-50/70 dark:bg-zinc-900/40">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                      Ad Creative Media (Required for Meta Ad)
+                    </span>
+                    <span className="text-[11px] font-mono text-zinc-500">
+                      Daily budget:{' '}
+                      {selectedMetaAccount && isValidCurrencyCode(selectedMetaAccount.currency)
+                        ? `${Math.max(
+                            getCurrencyMinDailyBudget(selectedMetaAccount.currency),
+                            Math.round((Number(budget) || campaign.budget) / 30)
+                          ).toLocaleString()} ${selectedMetaAccount.currency}`
+                        : 'Currency unavailable'}
+                    </span>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <label className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-zinc-300 dark:border-zinc-700 bg-white dark:bg-zinc-900 cursor-pointer hover:bg-zinc-50 dark:hover:bg-zinc-800">
+                      <ImagePlus className="h-3.5 w-3.5" />
+                      {metaUploadedImage ? metaUploadedImage.filename : 'Upload Ad Image'}
+                      <input
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        className="hidden"
+                        onChange={handleMetaImageFile}
+                      />
+                    </label>
+                    {metaUploadedImage && (
+                      <button
+                        type="button"
+                        onClick={() => setMetaUploadedImage(null)}
+                        className="text-xs text-zinc-500 hover:text-zinc-900 dark:hover:text-zinc-100 cursor-pointer"
+                      >
+                        Clear image
+                      </button>
+                    )}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <Input
+                      value={metaImageHash}
+                      onChange={(e) => setMetaImageHash(e.target.value)}
+                      placeholder="Or existing Meta image_hash"
+                      className="h-8 text-xs font-mono"
+                    />
+                    <Input
+                      value={metaVideoId}
+                      onChange={(e) => setMetaVideoId(e.target.value)}
+                      placeholder="Or existing Meta video_id"
+                      className="h-8 text-xs font-mono"
+                    />
+                  </div>
+                </div>
+
                 <Button
                   variant="primary"
                   onClick={handlePublishMeta}
-                  disabled={publishingPlatform !== null}
+                  disabled={
+                    publishingPlatform !== null ||
+                    !selectedMetaAccount ||
+                    !isValidCurrencyCode(selectedMetaAccount.currency)
+                  }
                   className="w-full"
                 >
                   {publishingPlatform === 'meta' ? 'Publishing to Meta...' : 'Publish to Meta'}
@@ -1141,20 +1814,35 @@ export function CampaignReviewView({
               </div>
             )}
 
-            {campaign.metaCampaignId && (
-              <p className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
-                Meta Campaign ID: {campaign.metaCampaignId}
-              </p>
+            {(campaign.metaCampaignId || metaStepLogs.length > 0) && (
+              <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5 text-xs font-mono">
+                {campaign.metaCampaignId && (
+                  <p className="text-emerald-700 dark:text-emerald-400">
+                    Campaign: {campaign.metaCampaignId}
+                    {campaign.metaAdSetId ? ` · AdSet: ${campaign.metaAdSetId}` : ''}
+                    {campaign.metaCreativeId ? ` · Creative: ${campaign.metaCreativeId}` : ''}
+                    {campaign.metaAdId ? ` · Ad: ${campaign.metaAdId}` : ''}
+                  </p>
+                )}
+                {metaStepLogs.map((log, i) => (
+                  <div key={i} className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    ✓ {log.step} {log.resourceId ? `(${log.resourceId})` : ''}{' '}
+                    {log.detail || ''}
+                  </div>
+                ))}
+              </div>
             )}
           </Surface>
 
+          {/* Google Ads v26.2 Complete Publishing */}
           <Surface className="p-6 space-y-5">
             <div className="space-y-1">
               <h2 className="font-display text-base font-semibold text-zinc-900 dark:text-zinc-100">
-                Google Ads Publishing
+                Google Ads Publishing (API v26.2)
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                Creates Budget, Search Campaign, Ad Group, Keywords, and Responsive Search Ad.
+                Resolves live GeoTargetConstants, attaches CampaignCriterion LocationInfo targeting,
+                and creates Budget, Search Campaign, Ad Group, Keywords, and RSA.
               </p>
             </div>
 
@@ -1169,50 +1857,328 @@ export function CampaignReviewView({
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="space-y-1.5">
-                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Google Ads Customer Account
-                  </label>
-                  <Select
-                    value={selectedGoogleId}
-                    onChange={(e) => setSelectedGoogleId(e.target.value)}
-                  >
-                    {googleAccounts.map((acc) => (
-                      <option key={acc.id} value={acc.id}>
-                        {acc.accountName} ({acc.accountId})
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Google Ads Customer Account
+                    </label>
+                    <Select
+                      value={selectedGoogleId}
+                      onChange={(e) => setSelectedGoogleId(e.target.value)}
+                    >
+                      {googleAccounts.map((acc) => (
+                        <option key={acc.id} value={acc.id}>
+                          {acc.accountName} ({acc.currency})
+                          {acc.loginCustomerId ? ` · MCC ${acc.loginCustomerId}` : ''}
+                        </option>
+                      ))}
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Campaign Type
+                    </label>
+                    <Select
+                      value={googleCampaignType}
+                      onChange={(e) =>
+                        setGoogleCampaignType(
+                          e.target.value as 'SEARCH' | 'PERFORMANCE_MAX' | 'DISPLAY' | 'VIDEO'
+                        )
+                      }
+                    >
+                      <option value="SEARCH">Search (Enabled)</option>
+                      <option value="PERFORMANCE_MAX" disabled>
+                        Performance Max (Not yet implemented)
                       </option>
-                    ))}
-                  </Select>
+                      <option value="DISPLAY" disabled>
+                        Display (Not yet implemented)
+                      </option>
+                      <option value="VIDEO" disabled>
+                        Video (Not yet implemented)
+                      </option>
+                    </Select>
+                  </div>
                 </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Initial Status
+                    </label>
+                    <Select
+                      value={googleMode}
+                      onChange={(e) => setGoogleMode(e.target.value as 'PAUSED' | 'ENABLED')}
+                    >
+                      <option value="PAUSED">Save as Draft (Paused)</option>
+                      <option value="ENABLED">Publish Live (Enabled)</option>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                      Daily Budget ({selectedGoogleAccount?.currency || 'Unavailable'})
+                    </label>
+                    <div className="h-9 px-3 flex items-center rounded-md border border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 font-mono text-xs">
+                      {selectedGoogleAccount && isValidCurrencyCode(selectedGoogleAccount.currency)
+                        ? `${Math.max(
+                            getCurrencyMinDailyBudget(selectedGoogleAccount.currency),
+                            Math.round((Number(budget) || campaign.budget) / 30)
+                          ).toLocaleString()} ${selectedGoogleAccount.currency} / day`
+                        : 'Account currency unavailable'}
+                    </div>
+                  </div>
+                </div>
+
+                {selectedGoogleAccount && !isValidCurrencyCode(selectedGoogleAccount.currency) && (
+                  <div className="p-3 rounded-md border border-red-200 dark:border-red-900/70 bg-red-50/70 dark:bg-red-950/30 text-xs text-red-700 dark:text-red-300">
+                    Google Ads customer currency could not be verified ({selectedGoogleAccount.currency}). Reconnect Google Ads to retrieve the customer currency.
+                  </div>
+                )}
+
                 <div className="space-y-1.5">
                   <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Initial Status
+                    Included Target Countries (Required — GeoTargetConstant)
+                  </label>
+                  <CountryMultiSelect
+                    selectedCodes={googleTargetCountries}
+                    onChange={setGoogleTargetCountries}
+                    placeholder="Add Google Ads target countries (e.g., Nigeria, United Kingdom)..."
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Excluded Countries (Optional)
+                  </label>
+                  <CountryMultiSelect
+                    selectedCodes={googleExcludedCountries}
+                    onChange={setGoogleExcludedCountries}
+                    placeholder="Add excluded countries (optional)..."
+                  />
+                </div>
+
+                {/* Live Regions / Cities Lookup via GeoTargetConstantService */}
+                <div className="p-3.5 rounded-md border border-zinc-200 dark:border-zinc-800 space-y-3 bg-zinc-50/70 dark:bg-zinc-900/40">
+                  <div className="space-y-0.5">
+                    <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                      Regions &amp; Cities Lookup (GeoTargetConstantService)
+                    </span>
+                    <p className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                      Search live Google Ads states, regions, or cities (e.g., Lagos, London, Abuja)
+                      to include or exclude at the campaign level.
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-2">
+                    <Input
+                      value={googleGeoQuery}
+                      onChange={(e) => {
+                        setGoogleGeoQuery(e.target.value);
+                        setGoogleGeoError(null);
+                      }}
+                      placeholder="Search city or region (e.g., Lagos, London)..."
+                      className="h-8 text-xs"
+                    />
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={handleSearchGoogleGeo}
+                      disabled={googleGeoSearching}
+                    >
+                      {googleGeoSearching ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Search className="h-3.5 w-3.5" />
+                      )}
+                      Lookup
+                    </Button>
+                  </div>
+
+                  {googleGeoError && (
+                    <p className="text-[11px] text-red-600 dark:text-red-400">{googleGeoError}</p>
+                  )}
+
+                  {googleGeoSuggestions.length > 0 && (
+                    <div className="max-h-40 overflow-y-auto divide-y divide-zinc-200 dark:divide-zinc-800 border border-zinc-200 dark:border-zinc-800 rounded-md bg-white dark:bg-[#11141B]">
+                      {googleGeoSuggestions.map((loc) => (
+                        <div
+                          key={loc.resourceName}
+                          className="p-2 flex items-center justify-between gap-2 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <div className="font-medium truncate text-zinc-900 dark:text-zinc-100">
+                              {loc.canonicalName}
+                            </div>
+                            <div className="text-[10px] font-mono text-zinc-500">
+                              {loc.targetType} · {loc.countryCode} · {loc.resourceName}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="outline"
+                              onClick={() => {
+                                if (!googleGeoTargets.some((g) => g.resourceName === loc.resourceName)) {
+                                  setGoogleGeoTargets((prev) => [
+                                    ...prev,
+                                    {
+                                      resourceName: loc.resourceName,
+                                      name: loc.canonicalName,
+                                      countryCode: loc.countryCode,
+                                      targetType: loc.targetType,
+                                    },
+                                  ]);
+                                }
+                              }}
+                            >
+                              Include
+                            </Button>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              onClick={() => {
+                                if (
+                                  !googleExcludedGeoTargets.some(
+                                    (g) => g.resourceName === loc.resourceName
+                                  )
+                                ) {
+                                  setGoogleExcludedGeoTargets((prev) => [
+                                    ...prev,
+                                    {
+                                      resourceName: loc.resourceName,
+                                      name: loc.canonicalName,
+                                      countryCode: loc.countryCode,
+                                      targetType: loc.targetType,
+                                    },
+                                  ]);
+                                }
+                              }}
+                            >
+                              Exclude
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {(googleGeoTargets.length > 0 || googleExcludedGeoTargets.length > 0) && (
+                    <div className="flex flex-wrap gap-1.5 pt-1">
+                      {googleGeoTargets.map((loc) => (
+                        <span
+                          key={`inc_${loc.resourceName}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 px-2 py-0.5 text-[11px] text-emerald-800 dark:text-emerald-300"
+                        >
+                          <MapPin className="h-3 w-3" />
+                          <span>Include: {loc.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGoogleGeoTargets((prev) =>
+                                prev.filter((item) => item.resourceName !== loc.resourceName)
+                              )
+                            }
+                            className="cursor-pointer hover:text-red-600"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                      {googleExcludedGeoTargets.map((loc) => (
+                        <span
+                          key={`exc_${loc.resourceName}`}
+                          className="inline-flex items-center gap-1 rounded-md border border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30 px-2 py-0.5 text-[11px] text-red-800 dark:text-red-300"
+                        >
+                          <span>Exclude: {loc.name}</span>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setGoogleExcludedGeoTargets((prev) =>
+                                prev.filter((item) => item.resourceName !== loc.resourceName)
+                              )
+                            }
+                            className="cursor-pointer"
+                          >
+                            <X className="h-3 w-3" />
+                          </button>
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Location Targeting Option
                   </label>
                   <Select
-                    value={googleMode}
-                    onChange={(e) => setGoogleMode(e.target.value as 'PAUSED' | 'ENABLED')}
+                    value={googlePositiveGeoTargetType}
+                    onChange={(e) =>
+                      setGooglePositiveGeoTargetType(
+                        e.target.value as 'PRESENCE' | 'PRESENCE_OR_INTEREST'
+                      )
+                    }
                   >
-                    <option value="PAUSED">Save as Draft (Paused)</option>
-                    <option value="ENABLED">Publish Live (Enabled)</option>
+                    <option value="PRESENCE">
+                      Presence: People in or regularly in your targeted locations (Recommended)
+                    </option>
+                    <option value="PRESENCE_OR_INTEREST">
+                      Presence or interest: People in, regularly in, or showing interest in targeted locations
+                    </option>
                   </Select>
                 </div>
+
+                <div className="space-y-1.5">
+                  <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                    Negative Keywords (comma-separated)
+                  </label>
+                  <Input
+                    value={googleNegativesInput}
+                    onChange={(e) => setGoogleNegativesInput(e.target.value)}
+                    placeholder="free, cheap, jobs, tutorial"
+                    className="text-xs font-mono"
+                  />
+                </div>
+
                 <Button
                   variant="accent"
                   onClick={handlePublishGoogle}
-                  disabled={publishingPlatform !== null}
+                  disabled={
+                    publishingPlatform !== null ||
+                    !selectedGoogleAccount ||
+                    !isValidCurrencyCode(selectedGoogleAccount.currency)
+                  }
                   className="w-full"
                 >
                   {publishingPlatform === 'google'
                     ? 'Publishing to Google...'
-                    : 'Publish to Google'}
+                    : 'Publish Search Campaign to Google'}
                 </Button>
               </div>
             )}
 
-            {campaign.googleCampaignId && (
-              <p className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
-                Google Resource: {campaign.googleCampaignId}
-              </p>
+            {(campaign.googleCampaignId || googleStepLogs.length > 0) && (
+              <div className="pt-2 border-t border-zinc-200 dark:border-zinc-800 space-y-1.5 text-xs font-mono">
+                {campaign.googleCampaignId && (
+                  <p className="text-emerald-700 dark:text-emerald-400">
+                    Google Resource: {campaign.googleCampaignId}
+                    {campaign.googleAdId ? ` · Ad: ${campaign.googleAdId}` : ''}
+                  </p>
+                )}
+                {campaign.googleGeoCriteriaIds && campaign.googleGeoCriteriaIds.length > 0 && (
+                  <p className="text-[11px] text-zinc-600 dark:text-zinc-400">
+                    Geo Criteria: {campaign.googleGeoCriteriaIds.join(', ')}
+                  </p>
+                )}
+                {googleStepLogs.map((log, i) => (
+                  <div key={i} className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                    ✓ {log.step} {log.resourceId ? `(${log.resourceId})` : ''}{' '}
+                    {log.detail || ''}
+                  </div>
+                ))}
+              </div>
             )}
           </Surface>
 

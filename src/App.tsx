@@ -1,7 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
 import {
   Briefcase,
+  CreditCard,
   LayoutDashboard,
   Link2,
   LogOut,
@@ -9,12 +10,16 @@ import {
   Moon,
   Plus,
   Rocket,
+  Shield,
   Sun,
   X,
 } from 'lucide-react';
 import { Toaster } from 'sonner';
+import { DEFAULT_PLAN_DEFINITIONS, type PlanDefinition, type PlanId } from '../shared/plans';
 import { AdAccountsView } from './components/AdAccountsView';
+import { AdminView } from './components/AdminView';
 import { AuthGate } from './components/AuthGate';
+import { BillingView } from './components/BillingView';
 import { CampaignBuilderView } from './components/CampaignBuilderView';
 import { CampaignReviewView } from './components/CampaignReviewView';
 import { ClientsView } from './components/ClientsView';
@@ -23,18 +28,38 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { Button } from './components/ui';
 import { auth, testFirestoreConnection } from './lib/firebase';
 import {
+  ensureCurrentUsagePeriod,
   ensureUserProfile,
   subscribeAdAccounts,
   subscribeCampaigns,
   subscribeClients,
+  subscribeCreditPackages,
+  subscribeCurrentUsagePeriod,
+  subscribePaymentRecords,
+  subscribePlanConfigs,
+  subscribeUsageTransactions,
+  subscribeUserProfile,
 } from './lib/firestoreService';
 import type {
   CampaignRecord,
   ClientRecord,
   ConnectedAdAccount,
+  CreditPackageRecord,
+  PaymentRecord,
+  PlanConfigRecord,
+  UsagePeriodRecord,
+  UsageTransactionRecord,
+  UserProfile,
 } from './types/adpilot';
 
-type ActiveSection = 'dashboard' | 'clients' | 'builder' | 'review' | 'accounts';
+type ActiveSection =
+  | 'dashboard'
+  | 'clients'
+  | 'builder'
+  | 'review'
+  | 'accounts'
+  | 'billing'
+  | 'admin';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -42,11 +67,27 @@ export default function App() {
   const [darkMode, setDarkMode] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
-  const [section, setSection] = useState<ActiveSection>('dashboard');
+  const [section, setSection] = useState<ActiveSection>(() => {
+    if (typeof window !== 'undefined') {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('billing_verify') === '1' || params.get('billing_canceled') === '1') {
+        return 'billing';
+      }
+    }
+    return 'dashboard';
+  });
+
+  const [userProfile, setUserProfile] = useState<UserProfile | null>(null);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [clients, setClients] = useState<ClientRecord[]>([]);
   const [campaigns, setCampaigns] = useState<CampaignRecord[]>([]);
   const [metaAccounts, setMetaAccounts] = useState<ConnectedAdAccount[]>([]);
   const [googleAccounts, setGoogleAccounts] = useState<ConnectedAdAccount[]>([]);
+  const [usagePeriod, setUsagePeriod] = useState<UsagePeriodRecord | null>(null);
+  const [usageTransactions, setUsageTransactions] = useState<UsageTransactionRecord[]>([]);
+  const [paymentRecords, setPaymentRecords] = useState<PaymentRecord[]>([]);
+  const [planConfigs, setPlanConfigs] = useState<Record<string, PlanConfigRecord>>({});
+  const [creditPackages, setCreditPackages] = useState<CreditPackageRecord[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
 
   const [preselectedClientId, setPreselectedClientId] = useState<string | null>(null);
@@ -60,8 +101,6 @@ export default function App() {
   useEffect(() => {
     void testFirestoreConnection();
     const unsub = onAuthStateChanged(auth, async (nextUser) => {
-      setUser(nextUser);
-      setAuthReady(true);
       if (nextUser && nextUser.email) {
         try {
           await ensureUserProfile({
@@ -73,21 +112,41 @@ export default function App() {
           console.error('Failed to sync user profile:', err);
         }
       }
+      setUser(nextUser);
+      setAuthReady(true);
     });
     return () => unsub();
   }, []);
 
   useEffect(() => {
     if (!user) {
+      setUserProfile(null);
+      setIsAdmin(false);
       setClients([]);
       setCampaigns([]);
       setMetaAccounts([]);
       setGoogleAccounts([]);
+      setUsagePeriod(null);
+      setUsageTransactions([]);
+      setPaymentRecords([]);
+      setPlanConfigs({});
+      setCreditPackages([]);
       setDataLoading(false);
       return;
     }
 
     setDataLoading(true);
+    let active = true;
+
+    const unsubProfile = subscribeUserProfile(user.uid, (profile) => {
+      setUserProfile(profile);
+      if (!profile) return;
+      const effectivePlan: PlanId = profile.plan || 'starter';
+      void ensureCurrentUsagePeriod(user.uid, effectivePlan).catch((err) => {
+        console.warn('Could not initialize current usage period:', err);
+      });
+    });
+
     const unsubClients = subscribeClients(user.uid, (list) => {
       setClients(list);
       setDataLoading(false);
@@ -98,14 +157,63 @@ export default function App() {
     });
     const unsubMeta = subscribeAdAccounts('meta', user.uid, setMetaAccounts);
     const unsubGoogle = subscribeAdAccounts('google', user.uid, setGoogleAccounts);
+    const unsubUsage = subscribeCurrentUsagePeriod(user.uid, setUsagePeriod);
+    const unsubTx = subscribeUsageTransactions(user.uid, setUsageTransactions);
+    const unsubPayments = subscribePaymentRecords(user.uid, setPaymentRecords);
+    const unsubPlans = subscribePlanConfigs(setPlanConfigs);
+    const unsubPacks = subscribeCreditPackages(setCreditPackages);
+
+    void (async () => {
+      try {
+        const idToken = await user.getIdToken();
+        const res = await fetch('/api/admin/me', {
+          headers: { Authorization: `Bearer ${idToken}` },
+        });
+        if (res.ok && active) {
+          const json = (await res.json()) as { isAdmin?: boolean };
+          setIsAdmin(Boolean(json.isAdmin));
+        }
+      } catch {
+        if (active) setIsAdmin(false);
+      }
+    })();
 
     return () => {
+      active = false;
+      unsubProfile();
       unsubClients();
       unsubCampaigns();
       unsubMeta();
       unsubGoogle();
+      unsubUsage();
+      unsubTx();
+      unsubPayments();
+      unsubPlans();
+      unsubPacks();
     };
   }, [user]);
+
+  const effectivePlanId: PlanId = userProfile?.plan || 'starter';
+
+  const effectivePlanLimits: PlanDefinition = useMemo(() => {
+    const base = DEFAULT_PLAN_DEFINITIONS[effectivePlanId] || DEFAULT_PLAN_DEFINITIONS.starter;
+    const override = planConfigs[effectivePlanId];
+    if (!override) return base;
+    return {
+      ...base,
+      name: override.name || base.name,
+      campaignsPerMonth: override.campaignsPerMonth ?? base.campaignsPerMonth,
+      regenerationsPerMonth: override.regenerationsPerMonth ?? base.regenerationsPerMonth,
+      maxClients: override.maxClients ?? base.maxClients,
+      maxTeamMembers: override.maxTeamMembers ?? base.maxTeamMembers,
+      maxMetaAccounts: override.maxMetaAccounts ?? base.maxMetaAccounts,
+      maxGoogleAccounts: override.maxGoogleAccounts ?? base.maxGoogleAccounts,
+      ngnMonthly: override.ngnMonthly !== undefined ? override.ngnMonthly : base.ngnMonthly,
+      ngnAnnual: override.ngnAnnual !== undefined ? override.ngnAnnual : base.ngnAnnual,
+      usdMonthly: override.usdMonthly !== undefined ? override.usdMonthly : base.usdMonthly,
+      usdAnnual: override.usdAnnual !== undefined ? override.usdAnnual : base.usdAnnual,
+    };
+  }, [effectivePlanId, planConfigs]);
 
   if (!authReady) {
     return (
@@ -125,6 +233,9 @@ export default function App() {
   }
 
   const activeCampaign = campaigns.find((c) => c.id === activeCampaignId) || null;
+  const activeClient = activeCampaign
+    ? clients.find((cl) => cl.id === activeCampaign.clientId)
+    : undefined;
 
   const navItems: Array<{
     id: ActiveSection;
@@ -135,6 +246,8 @@ export default function App() {
     { id: 'clients', label: 'Clients', icon: Briefcase },
     { id: 'builder', label: 'New Campaign', icon: Rocket },
     { id: 'accounts', label: 'Ad Accounts', icon: Link2 },
+    { id: 'billing', label: 'Billing & Usage', icon: CreditCard },
+    ...(isAdmin ? [{ id: 'admin' as const, label: 'Admin Controls', icon: Shield }] : []),
   ];
 
   const breadcrumbLabel =
@@ -146,7 +259,11 @@ export default function App() {
           ? 'Workspace / Campaign Builder'
           : section === 'accounts'
             ? 'Workspace / Ad Accounts'
-            : `Campaigns / ${activeCampaign?.clientName || 'Review'}`;
+            : section === 'billing'
+              ? 'Workspace / Billing & Usage'
+              : section === 'admin'
+                ? 'Workspace / Admin Controls'
+                : `Campaigns / ${activeCampaign?.clientName || 'Review'}`;
 
   const navigate = (next: ActiveSection) => {
     setSection(next);
@@ -159,9 +276,12 @@ export default function App() {
       <div className="min-h-screen flex bg-zinc-50 dark:bg-[#0B0D11] text-zinc-900 dark:text-zinc-100">
         {/* Desktop Sidebar */}
         <aside className="hidden lg:flex lg:w-64 lg:flex-col lg:fixed lg:inset-y-0 border-r border-zinc-200 dark:border-zinc-800/80 bg-white dark:bg-[#0F1218]">
-          <div className="h-14 px-5 flex items-center border-b border-zinc-200 dark:border-zinc-800/80">
+          <div className="h-14 px-5 flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800/80">
             <span className="font-display text-base font-semibold tracking-tight text-zinc-900 dark:text-zinc-50 whitespace-nowrap">
               AdPilot AI
+            </span>
+            <span className="text-[11px] font-mono uppercase tracking-wider text-zinc-500 dark:text-zinc-400">
+              {effectivePlanLimits.name}
             </span>
           </div>
 
@@ -318,6 +438,8 @@ export default function App() {
                 clients={clients}
                 campaigns={campaigns}
                 loading={dataLoading}
+                planLimits={effectivePlanLimits}
+                usagePeriod={usagePeriod}
                 onNewCampaign={() => {
                   setPreselectedClientId(null);
                   navigate('builder');
@@ -327,40 +449,54 @@ export default function App() {
                   setActiveCampaignId(id);
                   navigate('review');
                 }}
+                onNavigateBilling={() => navigate('billing')}
               />
             )}
 
             {section === 'clients' && (
               <ClientsView
                 userId={user.uid}
+                planLimits={effectivePlanLimits}
                 clients={clients}
                 onStartCampaignForClient={(clientId) => {
                   setPreselectedClientId(clientId);
                   navigate('builder');
                 }}
+                onNavigateBilling={() => navigate('billing')}
               />
             )}
 
             {section === 'builder' && (
               <CampaignBuilderView
                 userId={user.uid}
+                userProfile={userProfile}
+                planLimits={effectivePlanLimits}
+                usagePeriod={usagePeriod}
                 clients={clients}
+                metaAccounts={metaAccounts}
+                googleAccounts={googleAccounts}
                 initialClientId={preselectedClientId}
                 onCampaignReady={(campaignId) => {
                   setActiveCampaignId(campaignId);
                   navigate('review');
                 }}
+                onNavigateBilling={() => navigate('billing')}
               />
             )}
 
             {section === 'review' && activeCampaign && (
               <CampaignReviewView
                 userId={user.uid}
+                userProfile={userProfile}
+                planLimits={effectivePlanLimits}
+                usagePeriod={usagePeriod}
                 campaign={activeCampaign}
+                clientRecord={activeClient}
                 metaAccounts={metaAccounts}
                 googleAccounts={googleAccounts}
                 onBack={() => navigate('dashboard')}
                 onNavigateAdAccounts={() => navigate('accounts')}
+                onNavigateBilling={() => navigate('billing')}
               />
             )}
 
@@ -369,21 +505,47 @@ export default function App() {
                 clients={clients}
                 campaigns={campaigns}
                 loading={dataLoading}
+                planLimits={effectivePlanLimits}
+                usagePeriod={usagePeriod}
                 onNewCampaign={() => navigate('builder')}
                 onNewClient={() => navigate('clients')}
                 onOpenCampaign={(id) => {
                   setActiveCampaignId(id);
                   navigate('review');
                 }}
+                onNavigateBilling={() => navigate('billing')}
               />
             )}
 
             {section === 'accounts' && (
               <AdAccountsView
                 userId={user.uid}
+                planLimits={effectivePlanLimits}
+                metaAccounts={metaAccounts}
+                googleAccounts={googleAccounts}
+                onNavigateBilling={() => navigate('billing')}
+              />
+            )}
+
+            {section === 'billing' && (
+              <BillingView
+                userId={user.uid}
+                userEmail={user.email || ''}
+                userProfile={userProfile}
+                planLimits={effectivePlanLimits}
+                planConfigs={planConfigs}
+                creditPackages={creditPackages}
+                usagePeriod={usagePeriod}
+                usageTransactions={usageTransactions}
+                paymentRecords={paymentRecords}
+                clients={clients}
                 metaAccounts={metaAccounts}
                 googleAccounts={googleAccounts}
               />
+            )}
+
+            {section === 'admin' && isAdmin && (
+              <AdminView planConfigs={planConfigs} creditPackages={creditPackages} />
             )}
           </main>
         </div>

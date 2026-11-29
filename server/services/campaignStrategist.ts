@@ -1,4 +1,5 @@
 import { Type } from '@google/genai';
+import { isValidCurrencyCode, resolveCountry } from '../../shared/plans.ts';
 import { getGeminiClient, GEMINI_MODEL } from '../lib/gemini.ts';
 import type {
   BusinessAnalysis,
@@ -12,21 +13,39 @@ export async function generateCampaignStrategy(params: {
   clientName: string;
   objective: CampaignObjective;
   budget: number;
+  currency: string;
   country: string;
+  targetCountries?: string[];
 }): Promise<PersonasAndStrategy> {
+  if (!isValidCurrencyCode(params.currency)) {
+    throw new Error(`Valid 3-letter campaign currency is required (received "${params.currency}").`);
+  }
+  const currency = params.currency.trim().toUpperCase();
+  const marketInputs =
+    params.targetCountries && params.targetCountries.length > 0
+      ? params.targetCountries
+      : [params.country];
+  const marketsDisplay = marketInputs
+    .map((m) => {
+      const resolved = resolveCountry(m);
+      return resolved ? `${resolved.name} (${resolved.code})` : m;
+    })
+    .join(', ');
+
   const ai = getGeminiClient();
 
   const prompt = [
     `Build a complete paid media architecture for:`,
     `Client: ${params.clientName} (${params.website})`,
-    `Target Market: ${params.country}`,
+    `Client Primary Operating Country: ${params.country}`,
+    `Target Advertising Markets: ${marketsDisplay}`,
     `Campaign Objective: ${params.objective}`,
-    `Monthly Budget (USD): $${params.budget}`,
+    `Monthly Budget: ${params.budget.toLocaleString()} ${currency} (Use ${currency} strictly across all budget recommendations and rationale; do NOT assume USD or convert currencies.)`,
     `Business Analysis JSON:\n${JSON.stringify(params.businessAnalysis, null, 2)}`,
     `Requirements:`,
-    `1. Create 3 distinct Customer Personas with demographics, interests, buyingBehaviors, painPoints, objections, and motivators.`,
-    `2. Create a Campaign Strategy covering funnelRecommendation, campaignType, budgetAllocation (metaPercent + googlePercent + testingPercent totaling 100 with rationale), and testingStrategy.`,
-    `3. Create a Meta Ads Campaign Structure (Campaign -> 3 Ad Sets -> 2 Ads per Ad Set) aligned with "${params.objective}".`,
+    `1. Create 3 distinct Customer Personas tailored to ${marketsDisplay} with demographics, interests, buyingBehaviors, painPoints, objections, and motivators.`,
+    `2. Create a Campaign Strategy covering funnelRecommendation, campaignType, budgetAllocation (metaPercent + googlePercent + testingPercent totaling 100 with rationale denominated in ${currency}), and testingStrategy.`,
+    `3. Create a Meta Ads Campaign Structure (Campaign -> 3 Ad Sets -> 2 Ads per Ad Set) aligned with "${params.objective}" for ${marketsDisplay}.`,
     `4. Create a Google Ads Campaign Structure (Campaign -> 3 Ad Groups -> 5 high-intent Keywords per Ad Group with match types EXACT/PHRASE/BROAD + negativeKeywords + 1 Responsive Search Ad per Ad Group using ${params.website} as finalUrl).`,
   ].join('\n\n');
 

@@ -4,11 +4,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createServer as createViteServer } from 'vite';
 import { z } from 'zod';
+import { issueCampaignRunToken, validateCampaignRunToken } from './server/lib/aiPipelineGuard.ts';
 import {
   createRateLimiter,
   requireAuth,
   type AuthenticatedRequest,
 } from './server/middleware/auth.ts';
+import {
+  registerBillingAndAdminRoutes,
+  registerBillingWebhooks,
+} from './server/routes/billingAndAdmin.ts';
 import { registerOAuthAndPublishRoutes } from './server/routes/oauthAndPublish.ts';
 import { analyzeBusinessFromUrl } from './server/services/businessAnalyzer.ts';
 import { generateCampaignStrategy } from './server/services/campaignStrategist.ts';
@@ -22,6 +27,7 @@ const analyzeSchema = z.object({
   businessName: z.string().max(140).optional(),
   industry: z.string().max(100).optional(),
   country: z.string().max(100).optional(),
+  runToken: z.string().max(512).optional(),
 });
 
 const strategySchema = z.object({
@@ -40,8 +46,15 @@ const strategySchema = z.object({
   website: z.string().min(4).max(500),
   clientName: z.string().min(1).max(140),
   objective: z.enum(['Leads', 'Sales', 'Website Traffic']),
-  budget: z.number().min(100).max(10000000),
+  budget: z.number().min(1).max(100000000),
+  currency: z
+    .string()
+    .trim()
+    .regex(/^[A-Za-z]{3}$/, 'Valid 3-letter currency code is required.')
+    .refine((c) => c.toUpperCase() !== 'UNKNOWN', 'Account currency cannot be UNKNOWN.'),
   country: z.string().min(1).max(100),
+  targetCountries: z.array(z.string().min(2).max(100)).max(25).optional(),
+  runToken: z.string().max(512).optional(),
 });
 
 const copySchema = z.object({
@@ -49,12 +62,17 @@ const copySchema = z.object({
   strategy: z.any(),
   clientName: z.string().min(1).max(140),
   objective: z.enum(['Leads', 'Sales', 'Website Traffic']),
+  runToken: z.string().max(512).optional(),
 });
 
 async function startServer() {
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+
+  // Payment webhooks require unparsed raw body for HMAC verification
+  registerBillingWebhooks(app);
+
+  app.use(express.json({ limit: '10mb' }));
 
   const apiLimiter = createRateLimiter({
     windowMs: 60_000,
@@ -73,6 +91,11 @@ async function startServer() {
     res.json({ ok: true, service: 'adpilot-ai' });
   });
 
+  app.post('/api/ai/start-campaign-run', requireAuth, aiLimiter, (req: AuthenticatedRequest, res) => {
+    const run = issueCampaignRunToken(req.user!.uid);
+    res.json(run);
+  });
+
   // AI Module 1: Business Analyzer
   app.post(
     '/api/ai/analyze-business',
@@ -82,6 +105,11 @@ async function startServer() {
       const parsed = analyzeSchema.safeParse(req.body);
       if (!parsed.success) {
         res.status(400).json({ error: 'Invalid business analysis request.' });
+        return;
+      }
+      const runCheck = validateCampaignRunToken(parsed.data.runToken, req.user!.uid, 'analyze');
+      if (!runCheck.valid) {
+        res.status(403).json({ error: runCheck.reason });
         return;
       }
       try {
@@ -110,6 +138,11 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid campaign strategy request.' });
         return;
       }
+      const runCheck = validateCampaignRunToken(parsed.data.runToken, req.user!.uid, 'strategy');
+      if (!runCheck.valid) {
+        res.status(403).json({ error: runCheck.reason });
+        return;
+      }
       try {
         const strategy = await generateCampaignStrategy(parsed.data);
         res.json({ strategy });
@@ -136,6 +169,11 @@ async function startServer() {
         res.status(400).json({ error: 'Invalid ad copy generation request.' });
         return;
       }
+      const runCheck = validateCampaignRunToken(parsed.data.runToken, req.user!.uid, 'copy');
+      if (!runCheck.valid) {
+        res.status(403).json({ error: runCheck.reason });
+        return;
+      }
       try {
         const assets = await generateAdCopyAndCreatives(parsed.data);
         res.json(assets);
@@ -152,6 +190,7 @@ async function startServer() {
   );
 
   registerOAuthAndPublishRoutes(app);
+  registerBillingAndAdminRoutes(app);
 
   if (process.env.NODE_ENV === 'production') {
     const distDir = path.resolve(__dirname, 'dist');

@@ -1,15 +1,19 @@
 import { useMemo, useState } from 'react';
-import { ArrowUpRight, Plus, Search } from 'lucide-react';
-import type { CampaignRecord, ClientRecord } from '../types/adpilot';
+import { AlertTriangle, ArrowUpRight, CreditCard, Plus, Search } from 'lucide-react';
+import type { PlanDefinition } from '../../shared/plans';
+import type { CampaignRecord, ClientRecord, UsagePeriodRecord } from '../types/adpilot';
 import { Button, Input, Surface } from './ui';
 
 interface DashboardViewProps {
   clients: ClientRecord[];
   campaigns: CampaignRecord[];
   loading: boolean;
+  planLimits?: PlanDefinition;
+  usagePeriod?: UsagePeriodRecord | null;
   onNewCampaign: () => void;
   onNewClient: () => void;
   onOpenCampaign: (campaignId: string) => void;
+  onNavigateBilling?: () => void;
 }
 
 type StatusFilter = 'all' | 'draft' | 'ready' | 'published';
@@ -36,9 +40,12 @@ export function DashboardView({
   clients,
   campaigns,
   loading,
+  planLimits,
+  usagePeriod,
   onNewCampaign,
   onNewClient,
   onOpenCampaign,
+  onNavigateBilling,
 }: DashboardViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -55,6 +62,26 @@ export function DashboardView({
       publishedCampaigns: publishedCount,
     };
   }, [clients, campaigns]);
+
+  const quotaMetrics = useMemo(() => {
+    if (!planLimits) return null;
+    const totalAvailable =
+      (usagePeriod?.campaignLimit ?? planLimits.campaignsPerMonth) + (usagePeriod?.bonusCredits ?? 0);
+    const campaignsUsed = usagePeriod?.campaignsUsed ?? 0;
+    const campaignsReserved = usagePeriod?.campaignsReserved ?? 0;
+    const regenLimit = usagePeriod?.regenerationLimit ?? planLimits.regenerationsPerMonth;
+    const regenUsed = usagePeriod?.regenerationsUsed ?? 0;
+    const pct = totalAvailable > 0 ? Math.min(100, Math.round(((campaignsUsed + campaignsReserved) / totalAvailable) * 100)) : 0;
+    return {
+      planName: planLimits.name,
+      totalAvailable,
+      campaignsUsed,
+      campaignsReserved,
+      regenLimit,
+      regenUsed,
+      pct,
+    };
+  }, [planLimits, usagePeriod]);
 
   const filteredCampaigns = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -122,6 +149,59 @@ export function DashboardView({
           </p>
         </div>
       </Surface>
+
+      {/* Plan Quota Summary Strip */}
+      {quotaMetrics && (
+        <Surface className="p-4 flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-wrap items-center gap-6">
+            <div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Active Plan</p>
+              <p className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                {quotaMetrics.planName}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Monthly Campaigns</p>
+              <p className="font-mono text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {quotaMetrics.campaignsUsed} / {quotaMetrics.totalAvailable}
+                {quotaMetrics.campaignsReserved > 0
+                  ? ` (${quotaMetrics.campaignsReserved} in progress)`
+                  : ''}
+              </p>
+            </div>
+            <div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400">Section Regenerations</p>
+              <p className="font-mono text-sm font-semibold tabular-nums text-zinc-900 dark:text-zinc-100">
+                {quotaMetrics.regenUsed} / {quotaMetrics.regenLimit}
+              </p>
+            </div>
+            {quotaMetrics.pct >= 70 && (
+              <div
+                className={`flex items-center gap-1.5 text-xs font-medium ${
+                  quotaMetrics.pct >= 100
+                    ? 'text-red-600 dark:text-red-400'
+                    : quotaMetrics.pct >= 85
+                      ? 'text-amber-600 dark:text-amber-400'
+                      : 'text-zinc-700 dark:text-zinc-300'
+                }`}
+              >
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {quotaMetrics.pct >= 100
+                    ? 'Monthly campaign allowance reached (100%)'
+                    : `${quotaMetrics.pct}% of monthly campaign quota used`}
+                </span>
+              </div>
+            )}
+          </div>
+          {onNavigateBilling && (
+            <Button variant="outline" size="sm" onClick={onNavigateBilling}>
+              <CreditCard className="h-3.5 w-3.5" />
+              Billing &amp; Usage
+            </Button>
+          )}
+        </Surface>
+      )}
 
       {/* Recent Campaigns Table */}
       <Surface>
@@ -222,7 +302,9 @@ export function DashboardView({
                         {campaign.objective}
                       </td>
                       <td className="py-3 px-4 text-right font-mono tabular-nums text-zinc-900 dark:text-zinc-100">
-                        ${campaign.budget.toLocaleString()}
+                        {campaign.currency
+                          ? `${campaign.budget.toLocaleString()} ${campaign.currency}`
+                          : campaign.budget.toLocaleString()}
                       </td>
                       <td className={`py-3 px-4 text-xs font-medium ${statusInfo.tone}`}>
                         {statusInfo.label}

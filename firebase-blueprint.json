@@ -2,14 +2,19 @@
   "entities": {
     "User": {
       "title": "User",
-      "description": "Authenticated workspace user profile.",
+      "description": "Authenticated workspace user profile and subscription metadata.",
       "type": "object",
       "properties": {
         "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
         "name": { "type": "string", "minLength": 1, "maxLength": 120 },
-        "plan": { "type": "string", "enum": ["starter", "pro", "agency"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "plan": { "type": "string", "enum": ["starter", "pro", "agency", "enterprise"] },
+        "billingStatus": { "type": "string", "enum": ["active", "trialing", "past_due", "grace_period", "canceled", "restricted"] },
+        "billingCadence": { "type": "string", "enum": ["monthly", "annual"] },
+        "paymentProvider": { "type": "string", "enum": ["paystack", "stripe", "manual"] },
+        "nextBillingDate": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "email", "name", "plan", "createdAt"]
     },
@@ -39,9 +44,18 @@
         "website": { "type": "string", "minLength": 4, "maxLength": 500 },
         "objective": { "type": "string", "enum": ["Leads", "Sales", "Website Traffic"] },
         "budget": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 16 },
+        "targetCountries": { "type": "array" },
         "status": { "type": "string", "enum": ["draft", "ready", "published_meta", "published_google", "published_all"] },
         "metaCampaignId": { "type": "string", "maxLength": 128 },
+        "metaAdSetId": { "type": "string", "maxLength": 128 },
+        "metaCreativeId": { "type": "string", "maxLength": 128 },
+        "metaAdId": { "type": "string", "maxLength": 128 },
         "googleCampaignId": { "type": "string", "maxLength": 128 },
+        "googleAdGroupId": { "type": "string", "maxLength": 128 },
+        "googleAdId": { "type": "string", "maxLength": 128 },
+        "googleGeoCriteriaIds": { "type": "array" },
+        "lastPublishSummary": { "type": "string", "maxLength": 600 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -62,31 +76,153 @@
     },
     "MetaAccount": {
       "title": "MetaAccount",
-      "description": "Connected Meta Ads account metadata and server-encrypted OAuth reference.",
+      "description": "Non-sensitive Meta Ads account metadata (OAuth tokens stay backend-only).",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "accountName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
-        "encryptedToken": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "accountStatus": { "type": "string", "maxLength": 40 },
+        "tokenExpiresAt": { "type": "number" },
+        "pages": { "type": "array" },
         "connectedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "accountId", "accountName", "currency", "encryptedToken", "connectedAt"]
+      "required": ["userId", "accountId", "accountName", "currency", "connectedAt"]
     },
     "GoogleAccount": {
       "title": "GoogleAccount",
-      "description": "Connected Google Ads account metadata and server-encrypted OAuth reference.",
+      "description": "Non-sensitive Google Ads account metadata (OAuth tokens stay backend-only).",
       "type": "object",
       "properties": {
         "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "accountId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "accountName": { "type": "string", "minLength": 1, "maxLength": 160 },
         "currency": { "type": "string", "minLength": 1, "maxLength": 16 },
-        "encryptedToken": { "type": "string", "minLength": 1, "maxLength": 4096 },
+        "accountStatus": { "type": "string", "maxLength": 40 },
+        "loginCustomerId": { "type": "string", "maxLength": 128 },
+        "tokenExpiresAt": { "type": "number" },
         "connectedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["userId", "accountId", "accountName", "currency", "encryptedToken", "connectedAt"]
+      "required": ["userId", "accountId", "accountName", "currency", "connectedAt"]
+    },
+    "UsagePeriod": {
+      "title": "UsagePeriod",
+      "description": "Monthly campaign quota, regeneration quota, and bonus credit balance per user period.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodKey": { "type": "string", "minLength": 6, "maxLength": 16 },
+        "periodStart": { "type": "string", "maxLength": 64 },
+        "periodEnd": { "type": "string", "maxLength": 64 },
+        "planAtPeriodStart": { "type": "string", "enum": ["starter", "pro", "agency", "enterprise"] },
+        "campaignLimit": { "type": "number" },
+        "campaignsUsed": { "type": "number" },
+        "campaignsReserved": { "type": "number" },
+        "regenerationLimit": { "type": "number" },
+        "regenerationsUsed": { "type": "number" },
+        "bonusCredits": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "userId",
+        "periodKey",
+        "periodStart",
+        "periodEnd",
+        "planAtPeriodStart",
+        "campaignLimit",
+        "campaignsUsed",
+        "campaignsReserved",
+        "regenerationLimit",
+        "regenerationsUsed",
+        "bonusCredits",
+        "updatedAt"
+      ]
+    },
+    "UsageTransaction": {
+      "title": "UsageTransaction",
+      "description": "Immutable usage ledger entry for credit reservations, commits, releases, and regenerations.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "periodKey": { "type": "string", "minLength": 6, "maxLength": 16 },
+        "campaignId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["campaign_reserve", "campaign_commit", "campaign_release", "regeneration", "admin_credit_grant"] },
+        "delta": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "periodKey", "action", "delta", "createdAt"]
+    },
+    "PaymentRecord": {
+      "title": "PaymentRecord",
+      "description": "Server-verified Paystack or Stripe transaction receipt awaiting or granted admin provisioning.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "userEmail": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "provider": { "type": "string", "enum": ["paystack", "stripe"] },
+        "reference": { "type": "string", "minLength": 4, "maxLength": 200 },
+        "receiptToken": { "type": "string", "minLength": 10, "maxLength": 2048 },
+        "kind": { "type": "string", "enum": ["subscription", "credit_pack"] },
+        "planId": { "type": "string", "maxLength": 32 },
+        "cadence": { "type": "string", "maxLength": 16 },
+        "creditPackId": { "type": "string", "maxLength": 64 },
+        "credits": { "type": "number" },
+        "amount": { "type": "number" },
+        "currency": { "type": "string", "minLength": 3, "maxLength": 16 },
+        "status": { "type": "string", "enum": ["verified_pending_admin_activation", "provisioned", "failed", "refunded"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "userEmail", "provider", "reference", "receiptToken", "kind", "amount", "currency", "status", "createdAt", "updatedAt"]
+    },
+    "PlanConfig": {
+      "title": "PlanConfig",
+      "description": "Admin-editable subscription tier allowances and prices.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["starter", "pro", "agency", "enterprise"] },
+        "name": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "campaignsPerMonth": { "type": "number" },
+        "regenerationsPerMonth": { "type": "number" },
+        "maxClients": { "type": "number" },
+        "maxTeamMembers": { "type": "number" },
+        "maxMetaAccounts": { "type": "number" },
+        "maxGoogleAccounts": { "type": "number" },
+        "ngnMonthly": { "type": "number" },
+        "ngnAnnual": { "type": "number" },
+        "usdMonthly": { "type": "number" },
+        "usdAnnual": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "campaignsPerMonth", "regenerationsPerMonth", "maxClients", "maxTeamMembers", "maxMetaAccounts", "maxGoogleAccounts", "updatedAt"]
+    },
+    "CreditPackage": {
+      "title": "CreditPackage",
+      "description": "Admin-editable additional campaign credit pack definitions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 64 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "credits": { "type": "number" },
+        "ngnPrice": { "type": "number" },
+        "usdPrice": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "name", "credits", "ngnPrice", "usdPrice", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized platform administrator UID registry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "minLength": 3, "maxLength": 254 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "createdAt"]
     }
   },
   "firestore": {
@@ -108,11 +244,35 @@
     },
     "/meta_accounts/{accountId}": {
       "schema": { "$ref": "#/entities/MetaAccount" },
-      "description": "Connected Meta Ads accounts belonging to a user."
+      "description": "Connected Meta Ads accounts metadata belonging to a user (zero tokens)."
     },
     "/google_accounts/{accountId}": {
       "schema": { "$ref": "#/entities/GoogleAccount" },
-      "description": "Connected Google Ads accounts belonging to a user."
+      "description": "Connected Google Ads accounts metadata belonging to a user (zero tokens)."
+    },
+    "/usage_periods/{periodId}": {
+      "schema": { "$ref": "#/entities/UsagePeriod" },
+      "description": "Monthly campaign & regeneration quota state per user."
+    },
+    "/usage_transactions/{txId}": {
+      "schema": { "$ref": "#/entities/UsageTransaction" },
+      "description": "Immutable usage audit ledger per user."
+    },
+    "/payment_records/{recordId}": {
+      "schema": { "$ref": "#/entities/PaymentRecord" },
+      "description": "Verified payment receipts awaiting/completing admin provisioning."
+    },
+    "/plan_configs/{planId}": {
+      "schema": { "$ref": "#/entities/PlanConfig" },
+      "description": "Admin-managed subscription tier allowances & pricing."
+    },
+    "/credit_packages/{packId}": {
+      "schema": { "$ref": "#/entities/CreditPackage" },
+      "description": "Admin-managed additional campaign credit packs."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Platform administrator accounts."
     }
   }
 }
